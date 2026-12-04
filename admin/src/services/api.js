@@ -1,6 +1,5 @@
 import axios from 'axios'
 
-const TOKEN_KEY = 'accessToken'
 // Куда отправлять неавторизованного: в prod — публичная страница входа, в dev — пусто (используем Vue-логин)
 export const LOGIN_URL = import.meta.env.VITE_LOGIN_URL || ''
 
@@ -10,21 +9,31 @@ const api = axios.create({
   headers: { Accept: 'application/json' }
 })
 
-// Подставляем JWT в каждый запрос
+// api.js не импортирует store и router (иначе получится циклическая зависимость:
+// store -> api -> store). Вместо этого main.js один раз передаёт сюда две функции.
+let getToken = () => ''
+let onUnauthorized = () => {}
+
+export function setupAuthHandlers(handlers) {
+  getToken = handlers.getToken
+  onUnauthorized = handlers.onUnauthorized
+}
+
+// Подставляем JWT из Pinia-стора в каждый запрос
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem(TOKEN_KEY)
+  const token = getToken()
   if (token) config.headers.Authorization = `Bearer ${token}`
   return config
 })
 
-// 401 (токен истёк/неверный) -> сбрасываем сессию и уходим на логин
+// 401 (токен истёк/неверный) -> сбрасываем сессию и уходим на логин без перезагрузки страницы.
+// Запрос /login тоже может вернуть 401 (неверный пароль) — это ошибка формы, а не конец сессии.
 api.interceptors.response.use(
   (response) => response,
   (error) => {
     const isLoginRequest = error.config?.url === '/login'
     if (error.response?.status === 401 && !isLoginRequest) {
-      localStorage.removeItem(TOKEN_KEY)
-      window.location.href = LOGIN_URL || `${import.meta.env.BASE_URL}login`
+      onUnauthorized()
     }
     return Promise.reject(error)
   }

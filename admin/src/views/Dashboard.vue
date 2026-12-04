@@ -1,6 +1,5 @@
 <script setup>
 import { onMounted, ref } from 'vue'
-import AdminLayout from '@/components/AdminLayout.vue'
 import { ping } from '@/services/api'
 
 // Заглушка: счётчики появятся вместе с API аналитики
@@ -24,7 +23,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <AdminLayout>
+  <section>
     <div class="grid">
       <div v-for="s in stats" :key="s.label" class="card">
         <strong class="value">{{ s.value }}</strong>
@@ -32,7 +31,7 @@ onMounted(async () => {
       </div>
     </div>
     <p class="status">API: {{ apiStatus }}</p>
-  </AdminLayout>
+  </section>
 </template>
 
 <style scoped>

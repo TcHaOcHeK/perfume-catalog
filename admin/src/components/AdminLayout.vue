@@ -1,4 +1,5 @@
 <script setup>
+import { RouterView } from 'vue-router'
 import Sidebar from './Sidebar.vue'
 import Header from './Header.vue'
 </script>
@@ -8,7 +9,8 @@ import Header from './Header.vue'
     <Sidebar />
     <main class="layout__content">
       <Header />
-      <slot />
+      <!-- сюда подставляется активная страница админки -->
+      <RouterView />
     </main>
   </div>
 </template>

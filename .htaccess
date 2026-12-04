@@ -1,6 +1,10 @@
 RewriteEngine On
 RewriteBase /perfume-catalog/
 
+
+# Перенаправление старого URL входа на страницу авторизации админ-панели (Vite dev)
+RewriteRule ^login/?$ http://localhost:5173/login [R=302,L]
+
 # Запрет просмотра папок
 Options -Indexes
 
