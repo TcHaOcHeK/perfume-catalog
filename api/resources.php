@@ -2,7 +2,7 @@
 declare(strict_types=1);
 
 /**
- * Описание REST-ресурсов (CRUD) под фактическую структуру БД perfume_db (sql/schema.sql = дамп).
+ * Описание REST-ресурсов (CRUD) под фактическую структуру БД perfume_db (mysqldump от 2026-12-06; sql/schema.sql устарел и отличается).
  * Подключается из api/index.php; константа USER_ROLES и функция db() определены там.
  *
  * Ключи ресурса:
@@ -17,6 +17,7 @@ declare(strict_types=1);
  *   dependents        — [таблица, колонка, подпись]: записи, которые блокируют удаление (RESTRICT в БД)
  *   beforeSave        — fn(array $data, bool $isCreate): array — подготовка данных перед записью
  *   canUpdate/canDelete — fn(...): ?string — текст причины отказа или null
+ *   filesOnDelete     — fn(int $id): string[] — файлы, которые нужно стереть после удаления записи
  */
 return (static function (): array {
     $name = ['type' => 'string', 'max' => 100, 'required' => true];
@@ -41,17 +42,16 @@ return (static function (): array {
                 'title'         => ['type' => 'string', 'max' => 255, 'required' => true],
                 'brand_id'      => ['type' => 'int', 'required' => true],
                 'type_id'       => ['type' => 'int', 'required' => true],
-                'family_id'     => ['type' => 'int', 'nullable' => true],
+                // в БД family_id NOT NULL
+                'family_id'     => ['type' => 'int', 'required' => true],
                 'collection_id' => ['type' => 'int', 'nullable' => true],
-                // значения enum в БД: men / women / unisex
-                'gender'        => ['type' => 'enum', 'values' => ['men', 'women', 'unisex']],
+                // значения enum в БД: male / female / unisex
+                'gender'        => ['type' => 'enum', 'values' => ['male', 'female', 'unisex']],
                 'price'         => ['type' => 'decimal', 'required' => true],
                 'description'   => ['type' => 'string', 'max' => 20000, 'nullable' => true],
                 'release_date'  => ['type' => 'date', 'nullable' => true],
-                'volume_ml'     => ['type' => 'int', 'min' => 1, 'max' => 100000, 'nullable' => true],
-                'concentration' => ['type' => 'string', 'max' => 50, 'nullable' => true],
-                'is_featured'   => ['type' => 'bool'],
-                'is_new'        => ['type' => 'bool'],
+                // varchar(255), например «100 ml» или «50 ml, 100 ml»
+                'volumes'       => ['type' => 'string', 'max' => 255, 'nullable' => true],
             ],
             'filters' => [
                 'brand'      => ['p.`brand_id`', '='],
@@ -63,6 +63,8 @@ return (static function (): array {
                 'priceTo'    => ['p.`price`', '<='],
             ],
             'search' => ['p.`title`'],
+            // файлы, загруженные через админку, удаляются с диска вместе с товаром (см. index.php)
+            'filesOnDelete' => 'productUploadedFiles',
             'sort'   => [
                 'id'           => 'p.`id`',
                 'title'        => 'p.`title`',
@@ -78,17 +80,14 @@ return (static function (): array {
             'table'  => 'brands',
             'alias'  => 'b',
             'fields' => [
-                'name'        => $name,
-                'description' => ['type' => 'string', 'max' => 20000, 'nullable' => true],
-                'country'     => ['type' => 'string', 'max' => 50, 'nullable' => true],
-                'website'     => ['type' => 'string', 'max' => 255, 'nullable' => true],
-                'logo_path'   => ['type' => 'string', 'max' => 255, 'nullable' => true],
+                'name'        => ['type' => 'string', 'max' => 255, 'required' => true],
+                'description' => ['type' => 'string', 'max' => 100, 'nullable' => true],
             ],
-            'filters'    => ['country' => ['b.`country`', '=']],
             'search'     => ['b.`name`'],
-            'sort'       => ['id' => 'b.`id`', 'name' => 'b.`name`', 'created_at' => 'b.`created_at`'],
+            'sort'       => ['id' => 'b.`id`', 'name' => 'b.`name`'],
             'unique'     => ['name' => 'Бренд с таким названием уже существует'],
-            // products.brand_id: ON DELETE RESTRICT
+            // В БД products.brand_id — ON DELETE CASCADE: без этой проверки удаление бренда
+            // молча удалило бы все его товары
             'dependents' => [['products', 'brand_id', 'товаров']],
         ],
 
@@ -97,13 +96,12 @@ return (static function (): array {
             'table'  => 'perfume_types',
             'alias'  => 'pt',
             'fields' => [
-                'name'        => ['type' => 'string', 'max' => 50, 'required' => true],
-                'description' => ['type' => 'string', 'max' => 20000, 'nullable' => true],
+                'name' => ['type' => 'string', 'max' => 255, 'required' => true],
             ],
             'search'     => ['pt.`name`'],
             'sort'       => ['id' => 'pt.`id`', 'name' => 'pt.`name`'],
             'unique'     => ['name' => 'Категория с таким названием уже существует'],
-            // products.type_id: ON DELETE RESTRICT
+            // products.type_id — ON DELETE CASCADE, поэтому блокируем удаление явно
             'dependents' => [['products', 'type_id', 'товаров']],
         ],
 
@@ -112,31 +110,26 @@ return (static function (): array {
             'table'  => 'fragrance_families',
             'alias'  => 'ff',
             'fields' => [
-                'name'        => ['type' => 'string', 'max' => 100, 'required' => true],
-                'description' => ['type' => 'string', 'max' => 20000, 'nullable' => true],
+                'name' => ['type' => 'string', 'max' => 255, 'required' => true],
             ],
-            'search' => ['ff.`name`'],
-            'sort'   => ['id' => 'ff.`id`', 'name' => 'ff.`name`'],
-            'unique' => ['name' => 'Семейство с таким названием уже существует'],
-            // products.family_id: ON DELETE SET NULL — БД сама обнулит family_id, блокировать не нужно
+            'search'     => ['ff.`name`'],
+            'sort'       => ['id' => 'ff.`id`', 'name' => 'ff.`name`'],
+            'unique'     => ['name' => 'Семейство с таким названием уже существует'],
+            // products.family_id — NOT NULL + ON DELETE CASCADE, поэтому блокируем удаление явно
+            'dependents' => [['products', 'family_id', 'товаров']],
         ],
 
         // ---------------------------------------------------------------- Коллекции
         'collections' => [
             'table'  => 'collections',
             'alias'  => 'c',
-            'select' => 'c.*, b.`name` AS `brand_name`',
-            'joins'  => 'LEFT JOIN `brands` b ON b.`id` = c.`brand_id`',
             'fields' => [
-                'name'         => ['type' => 'string', 'max' => 100, 'required' => true],
-                'description'  => ['type' => 'string', 'max' => 20000, 'nullable' => true],
-                'brand_id'     => ['type' => 'int', 'nullable' => true],
-                'release_year' => ['type' => 'int', 'min' => 1901, 'max' => 2155, 'nullable' => true],
+                'name' => ['type' => 'string', 'max' => 255, 'required' => true],
             ],
-            'filters' => ['brand' => ['c.`brand_id`', '=']],
-            'search'  => ['c.`name`'],
-            'sort'    => ['id' => 'c.`id`', 'name' => 'c.`name`', 'release_year' => 'c.`release_year`'],
-            // products.collection_id: ON DELETE SET NULL, товары остаются без коллекции
+            'search' => ['c.`name`'],
+            'sort'   => ['id' => 'c.`id`', 'name' => 'c.`name`'],
+            'unique' => ['name' => 'Коллекция с таким названием уже существует'],
+            // products.collection_id — ON DELETE SET NULL: товары остаются без коллекции
         ],
 
         // ---------------------------------------------------------------- Пользователи (только admin)

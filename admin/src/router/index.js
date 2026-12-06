@@ -9,6 +9,8 @@ import ProductsList from '@/views/ProductsList.vue'
 import ProductForm from '@/views/ProductForm.vue'
 import BrandsList from '@/views/BrandsList.vue'
 import CategoriesList from '@/views/CategoriesList.vue'
+import FamiliesList from '@/views/FamiliesList.vue'
+import CollectionsList from '@/views/CollectionsList.vue'
 import UsersList from '@/views/UsersList.vue'
 
 const page = (title) => ({ title })
@@ -28,9 +30,11 @@ const router = createRouter({
         { path: '', name: 'dashboard', component: Dashboard, meta: page('Dashboard') },
         { path: 'products', name: 'products', component: ProductsList, meta: page('Products') },
         { path: 'products/create', name: 'product-create', component: ProductForm, meta: page('New product') },
-        { path: 'products/:id/edit', name: 'product-edit', component: ProductForm, meta: page('Edit product') },
+        { path: 'products/:id/edit', name: 'product-edit', component: ProductForm, props: true, meta: page('Edit product') },
         { path: 'categories', name: 'categories', component: CategoriesList, meta: page('Categories') },
         { path: 'brands', name: 'brands', component: BrandsList, meta: page('Brands') },
+        { path: 'families', name: 'families', component: FamiliesList, meta: page('Families') },
+        { path: 'collections', name: 'collections', component: CollectionsList, meta: page('Collections') },
         { path: 'users', name: 'users', component: UsersList, meta: page('Users') }
       ]
     },

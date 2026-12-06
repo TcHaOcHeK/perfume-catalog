@@ -6,7 +6,9 @@ const items = [
   { to: '/products', label: 'Products' },
   { to: '/categories', label: 'Categories' },
   { to: '/users', label: 'Users' },
-  { to: '/brands', label: 'Brands' }
+  { to: '/brands', label: 'Brands' },
+  { to: '/families', label: 'Families' },
+  { to: '/collections', label: 'Collections' }
 ]
 </script>
 
@@ -31,13 +33,15 @@ const items = [
   position: fixed;
   inset: auto 0 0 0;
   display: flex;
-  justify-content: space-around;
+  justify-content: flex-start;
+  gap: 4px;
+  overflow-x: auto;
   padding: 8px;
   background: var(--surface);
   border-top: 1px solid var(--surface-2);
   z-index: 10;
 }
-.sidebar__link { padding: 8px 10px; border-radius: 999px; font-size: 13px; }
+.sidebar__link { flex-shrink: 0; padding: 8px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; }
 .sidebar__link--active { background: var(--accent); color: #fff; }
 
 @media (min-width: 768px) {

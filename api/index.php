@@ -24,6 +24,13 @@ header('X-Content-Type-Options: nosniff');
 const STAFF_ROLES = ['admin', 'editor'];
 // Допустимые значения users.role — ровно как enum в БД: ('user','editor','admin')
 const USER_ROLES = ['admin', 'editor', 'user'];
+// Загрузка фото товара (ПР10). Лимит 2 МБ совпадает с upload_max_filesize по умолчанию в php.ini
+const UPLOAD_MAX_BYTES = 2 * 1024 * 1024;
+const UPLOAD_TYPES = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
+const MAX_IMAGES_PER_PRODUCT = 10;
+const IMAGES_DIR = __DIR__ . '/../assets/img';
+// image_path хранится в том же формате, что и у существующих товаров (так его ждёт публичный сайт)
+const IMAGES_URL = '../perfume-catalog/assets/img/';
 // Валидный bcrypt-хэш строки "password": проверяем его, если логин не найден,
 // чтобы время ответа не выдавало, существует ли такой пользователь
 const DUMMY_HASH = '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi';
@@ -547,7 +554,14 @@ function resourceDelete(array $res, array $params, array $auth): array
         }
     }
 
+    // Файлы, загруженные через админку, собираем до удаления: строки product_images уйдут каскадом
+    $files = isset($res['filesOnDelete']) ? $res['filesOnDelete']($id) : [];
+
     db()->prepare('DELETE FROM `' . $res['table'] . '` WHERE `id` = ?')->execute([$id]);
+
+    foreach ($files as $file) {
+        @unlink($file);
+    }
     return ['success' => true];
 }
 
@@ -562,6 +576,224 @@ function crudRoutes(string $name, array $res): array
         ['PUT',    "/$name/:id", fn($auth, $p) => resourceUpdate($res, $p, $auth), $access],
         ['DELETE', "/$name/:id", fn($auth, $p) => resourceDelete($res, $p, $auth), $access],
     ];
+}
+
+// ====================================================================
+// Фото товара (ПР10): у товара может быть несколько фото, одно из них главное
+// ====================================================================
+
+/** Файл, загруженный через админку (product-<id>-<hex>.<ext>). Демо-картинки сайта не трогаем. */
+function uploadedImageFile(string $path): ?string
+{
+    $name = basename($path);
+    if (preg_match('/^product-\d+-[a-f0-9]{16}\.(jpg|png|webp)$/', $name) !== 1) {
+        return null;
+    }
+    $file = IMAGES_DIR . '/' . $name;
+    return is_file($file) ? $file : null;
+}
+
+/** Файлы товара, загруженные через админку (чтобы убрать их с диска вместе с товаром). */
+function productUploadedFiles(int $productId): array
+{
+    $stmt = db()->prepare('SELECT `image_path` FROM `product_images` WHERE `product_id` = ?');
+    $stmt->execute([$productId]);
+    $files = [];
+    foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $path) {
+        $file = uploadedImageFile((string) $path);
+        if ($file !== null) {
+            $files[] = $file;
+        }
+    }
+    return $files;
+}
+
+function productMustExist(int $id): void
+{
+    $stmt = db()->prepare('SELECT 1 FROM `products` WHERE `id` = ?');
+    $stmt->execute([$id]);
+    if ($stmt->fetchColumn() === false) {
+        fail('Not found', 404);
+    }
+}
+
+/** Выполняет $work в транзакции; при ошибке откатывает и пробрасывает исключение дальше. */
+function inTransaction(callable $work): mixed
+{
+    $pdo = db();
+    $pdo->beginTransaction();
+    try {
+        $result = $work();
+        $pdo->commit();
+        return $result;
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
+    }
+}
+
+/** Фото товара: главное (is_main = 1) первым, остальные по порядку добавления. */
+function productImages(int $productId): array
+{
+    $stmt = db()->prepare(
+        'SELECT `id`, `image_path`, `is_main` FROM `product_images` WHERE `product_id` = ? '
+        . 'ORDER BY (`is_main` = 1) DESC, `id` ASC'
+    );
+    $stmt->execute([$productId]);
+    return array_map(
+        static fn(array $r): array => [
+            'id'         => (int) $r['id'],
+            'image_path' => $r['image_path'],
+            'is_main'    => (int) $r['is_main'] === 1 ? 1 : 0,
+        ],
+        $stmt->fetchAll()
+    );
+}
+
+/** Запись фото должна принадлежать товару; иначе 404. */
+function productImageRow(int $productId, int $imageId): array
+{
+    $stmt = db()->prepare('SELECT `id`, `image_path`, `is_main` FROM `product_images` WHERE `id` = ? AND `product_id` = ?');
+    $stmt->execute([$imageId, $productId]);
+    $row = $stmt->fetch();
+    if ($row === false) {
+        fail('Not found', 404);
+    }
+    return $row;
+}
+
+/** Делает фото главным, у остальных фото товара снимает флаг (заодно чистит нестандартные значения is_main). */
+function setMainImage(int $productId, int $imageId): void
+{
+    db()->prepare('UPDATE `product_images` SET `is_main` = 0 WHERE `product_id` = ? AND `id` <> ?')
+        ->execute([$productId, $imageId]);
+    db()->prepare('UPDATE `product_images` SET `is_main` = 1 WHERE `id` = ?')->execute([$imageId]);
+}
+
+/** GET /products/:id/images */
+function productImagesList(array $params): array
+{
+    $id = idParam($params);
+    productMustExist($id);
+    return ['success' => true, 'images' => productImages($id)];
+}
+
+/**
+ * POST /products/:id/images — multipart/form-data, поле «image» (JPG/PNG/WebP до 2 МБ), один файл за запрос.
+ * Необязательное поле is_main=1 делает фото главным. Если у товара ещё нет главного фото,
+ * первое загруженное становится главным автоматически.
+ */
+function productImageUpload(array $params): array
+{
+    $id = idParam($params);
+    productMustExist($id);
+
+    $count = db()->prepare('SELECT COUNT(*) FROM `product_images` WHERE `product_id` = ?');
+    $count->execute([$id]);
+    if ((int) $count->fetchColumn() >= MAX_IMAGES_PER_PRODUCT) {
+        fail('У товара может быть не более ' . MAX_IMAGES_PER_PRODUCT . ' фото', 422);
+    }
+
+    // Если тело больше post_max_size, PHP молча обнуляет $_FILES
+    if (!$_FILES && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
+        fail('Файл слишком большой (максимум 2 МБ)', 413);
+    }
+    $file = $_FILES['image'] ?? null;
+    if (!is_array($file) || is_array($file['error'])) {
+        fail('Файл не передан (поле image)', 422);
+    }
+    if ($file['error'] === UPLOAD_ERR_INI_SIZE || $file['error'] === UPLOAD_ERR_FORM_SIZE) {
+        fail('Файл слишком большой (максимум 2 МБ)', 413);
+    }
+    if ($file['error'] !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name'])) {
+        fail('Не удалось загрузить файл', 422);
+    }
+    if ($file['size'] > UPLOAD_MAX_BYTES) {
+        fail('Файл слишком большой (максимум 2 МБ)', 413);
+    }
+
+    // Тип определяем по содержимому, а не по имени/заявленному MIME клиента
+    $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
+    if (!isset(UPLOAD_TYPES[$mime]) || @getimagesize($file['tmp_name']) === false) {
+        fail('Допустимы изображения JPG, PNG или WebP', 422);
+    }
+
+    if (!is_dir(IMAGES_DIR) && !mkdir(IMAGES_DIR, 0775, true) && !is_dir(IMAGES_DIR)) {
+        fail('Папка для изображений недоступна', 500);
+    }
+    // Имя генерируем сами: исходное имя файла пользователя на диск не попадает
+    $name = sprintf('product-%d-%s.%s', $id, bin2hex(random_bytes(8)), UPLOAD_TYPES[$mime]);
+    if (!move_uploaded_file($file['tmp_name'], IMAGES_DIR . '/' . $name)) {
+        fail('Не удалось сохранить файл', 500);
+    }
+
+    try {
+        $imageId = inTransaction(function () use ($id, $name): int {
+            $hasMain = db()->prepare('SELECT 1 FROM `product_images` WHERE `product_id` = ? AND `is_main` = 1 LIMIT 1');
+            $hasMain->execute([$id]);
+            $makeMain = $hasMain->fetchColumn() === false || ($_POST['is_main'] ?? '') === '1';
+
+            db()->prepare('INSERT INTO `product_images` (`product_id`, `image_path`, `is_main`) VALUES (?, ?, 0)')
+                ->execute([$id, IMAGES_URL . $name]);
+            $newId = (int) db()->lastInsertId();
+            if ($makeMain) {
+                setMainImage($id, $newId);
+            }
+            return $newId;
+        });
+    } catch (Throwable $e) {
+        @unlink(IMAGES_DIR . '/' . $name);
+        throw $e;
+    }
+
+    $row = productImageRow($id, $imageId);
+    return [
+        'success' => true,
+        'image'   => ['id' => $imageId, 'image_path' => $row['image_path'], 'is_main' => (int) $row['is_main'] === 1 ? 1 : 0],
+    ];
+}
+
+/** PUT /products/:id/images/:imageId/main */
+function productImageMain(array $params): array
+{
+    $id = idParam($params);
+    $imageId = idParam(['id' => $params['imageId'] ?? '']);
+    productMustExist($id);
+    productImageRow($id, $imageId);
+
+    inTransaction(function () use ($id, $imageId): void {
+        setMainImage($id, $imageId);
+    });
+    return ['success' => true, 'images' => productImages($id)];
+}
+
+/** DELETE /products/:id/images/:imageId — если удалили главное, главным становится самое раннее из оставшихся. */
+function productImageDelete(array $params): array
+{
+    $id = idParam($params);
+    $imageId = idParam(['id' => $params['imageId'] ?? '']);
+    productMustExist($id);
+    $row = productImageRow($id, $imageId);
+
+    inTransaction(function () use ($id, $imageId, $row): void {
+        db()->prepare('DELETE FROM `product_images` WHERE `id` = ?')->execute([$imageId]);
+        if ((int) $row['is_main'] === 1) {
+            $next = db()->prepare('SELECT `id` FROM `product_images` WHERE `product_id` = ? ORDER BY `id` ASC LIMIT 1');
+            $next->execute([$id]);
+            $nextId = $next->fetchColumn();
+            if ($nextId !== false) {
+                setMainImage($id, (int) $nextId);
+            }
+        }
+    });
+
+    $file = uploadedImageFile((string) $row['image_path']); // демо-картинки сайта с диска не удаляем
+    if ($file !== null) {
+        @unlink($file);
+    }
+    return ['success' => true, 'images' => productImages($id)];
 }
 
 // ====================================================================
@@ -618,6 +850,12 @@ $routes = [
             'user'    => ['id' => (int) $user['id'], 'username' => $user['username'], 'role' => $role],
         ];
     }, 'public'],
+
+    // Фото товара (ПР10): список, загрузка (multipart), смена главного, удаление
+    ['GET',    '/products/:id/images',                fn($auth, $p) => productImagesList($p),  'staff'],
+    ['POST',   '/products/:id/images',                fn($auth, $p) => productImageUpload($p), 'staff'],
+    ['PUT',    '/products/:id/images/:imageId/main',  fn($auth, $p) => productImageMain($p),   'staff'],
+    ['DELETE', '/products/:id/images/:imageId',       fn($auth, $p) => productImageDelete($p), 'staff'],
 
     // JWT хранится на клиенте, поэтому «выход» = удаление токена в браузере
     ['POST', '/logout', fn() => ['success' => true], 'public'],

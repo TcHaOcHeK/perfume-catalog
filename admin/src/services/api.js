@@ -54,6 +54,38 @@ export const productsApi = createResource('products')
 export const brandsApi = createResource('brands')
 export const categoriesApi = createResource('categories')
 export const usersApi = createResource('users')
+export const familiesApi = createResource('families')
+export const collectionsApi = createResource('collections')
+
+// Фото товара (у товара их может быть несколько, одно главное):
+//   GET /products/:id/images, POST /products/:id/images (multipart, поле image, один файл за запрос),
+//   PUT /products/:id/images/:imageId/main, DELETE /products/:id/images/:imageId.
+// FormData передаём как есть — Axios сам выставит Content-Type с boundary.
+export const productImagesApi = {
+  list: (id) => api.get(`/products/${id}/images`).then((r) => r.data.images),
+  upload(id, file, { main = false } = {}) {
+    const form = new FormData()
+    form.append('image', file)
+    if (main) form.append('is_main', '1')
+    return api.post(`/products/${id}/images`, form).then((r) => r.data.image)
+  },
+  setMain: (id, imageId) => api.put(`/products/${id}/images/${imageId}/main`).then((r) => r.data),
+  remove: (id, imageId) => api.delete(`/products/${id}/images/${imageId}`).then((r) => r.data)
+}
+
+// Текст ошибки и ошибки по полям из ответа API: { error, errors: { поле: сообщение } }
+export const errorMessage = (e, fallback = 'Что-то пошло не так') => e?.response?.data?.error || fallback
+export const fieldErrors = (e) => e?.response?.data?.errors || {}
+
+// image_path в БД хранится относительным путём вида ../perfume-catalog/assets/img/x.svg
+// (так его ждёт публичный сайт). Из админки такой путь не разрешится, поэтому берём
+// только имя файла и строим адрес от VITE_ASSETS_URL.
+const ASSETS_URL = import.meta.env.VITE_ASSETS_URL || '/perfume-catalog/assets'
+export const PLACEHOLDER = `${ASSETS_URL}/img/placeholder.svg`
+export function imageSrc(path) {
+  if (!path) return PLACEHOLDER
+  return `${ASSETS_URL}/img/${path.split('/').pop()}`
+}
 
 export const authApi = {
   login: (login, password) => api.post('/login', { login, password }).then((r) => r.data),
