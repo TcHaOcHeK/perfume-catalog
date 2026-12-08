@@ -7,6 +7,7 @@ import { ROLES, roleLabel } from '@/constants/roles'
 import Pagination from '@/components/Pagination.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import RoleModal from '@/components/RoleModal.vue'
+import UserCreateModal from '@/components/UserCreateModal.vue'
 
 const auth = useAuthStore()
 const store = useUsersStore()
@@ -35,6 +36,17 @@ const date = (value) => (value ? String(value).slice(0, 10) : '—')
 
 const actionError = ref('')
 const busyId = ref(null) // пользователь, для которого выполняется запрос
+
+// ----- создание -----
+const showCreate = ref(false)
+
+function openCreate() {
+  actionError.value = ''
+  showCreate.value = true
+}
+
+// новый пользователь виден на первой странице
+const onCreated = () => store.setQuery({})
 
 // ----- смена роли -----
 const showRole = ref(false)
@@ -128,6 +140,7 @@ onBeforeUnmount(() => clearTimeout(timer))
         <option value="1">Заблокированные</option>
       </select>
       <button class="btn btn--ghost" @click="reset">Сбросить</button>
+      <button v-if="auth.isAdmin" class="btn" @click="openCreate">+ Добавить пользователя</button>
     </div>
 
     <p v-if="actionError" class="alert">{{ actionError }}</p>
@@ -188,6 +201,8 @@ onBeforeUnmount(() => clearTimeout(timer))
       </div>
       <Pagination :page="store.query.page" :pages="store.pages" @update:page="(p) => store.setQuery({ page: p })" />
     </template>
+
+    <UserCreateModal v-model="showCreate" :create="(payload) => store.create(payload)" @created="onCreated" />
 
     <RoleModal v-model="showRole" :user="roleTarget" :saving="roleSaving" :error="roleError" @save="saveRole" />
 

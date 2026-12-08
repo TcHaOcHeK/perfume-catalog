@@ -209,6 +209,32 @@ function auditLog(array $auth, string $action, string $targetType, ?int $targetI
     }
 }
 
+/** Подпись записи для журнала: название, имя или логин. */
+function auditLabel(array $item): string
+{
+    return (string) ($item['title'] ?? $item['name'] ?? $item['login'] ?? ('#' . ($item['id'] ?? '')));
+}
+
+/** Что изменилось в записи (по полям ресурса): ['price' => '1500.00 → 1700.00']. Длинные тексты — «изменено». */
+function auditChanges(array $res, array $before, array $after): array
+{
+    $changes = [];
+    foreach ($res['fields'] as $field => $spec) {
+        if (!array_key_exists($field, $after)) {
+            continue;
+        }
+        $old = (string) ($before[$field] ?? '');
+        $new = (string) ($after[$field] ?? '');
+        if ($old === $new) {
+            continue;
+        }
+        $changes[$field] = ($spec['max'] ?? 255) > 255
+            ? 'изменено'
+            : mb_substr($old, 0, 80) . ' → ' . mb_substr($new, 0, 80);
+    }
+    return $changes;
+}
+
 /** Описание ресурсов из api/resources.php (читается один раз). */
 function resources(): array
 {
@@ -554,6 +580,8 @@ function resourceCreate(array $res, array $auth): never
     $item = fetchOne($res, $id);
     if (isset($res['afterCreate'])) {
         $res['afterCreate']($item, $auth);
+    } else {
+        auditLog($auth, $res['entity'] . '.create', $res['entity'], $id, auditLabel($item));
     }
     respond(['success' => true, 'item' => $item], 201);
 }
@@ -589,6 +617,11 @@ function resourceUpdate(array $res, array $params, array $auth): array
     $item = fetchOne($res, $id);
     if (isset($res['afterUpdate'])) {
         $res['afterUpdate']($id, $before, $item, $data, $auth);
+    } else {
+        $changes = auditChanges($res, $before, $item);
+        if ($changes) {
+            auditLog($auth, $res['entity'] . '.update', $res['entity'], $id, auditLabel($item), $changes);
+        }
     }
     return ['success' => true, 'item' => $item];
 }
@@ -633,6 +666,8 @@ function resourceDelete(array $res, array $params, array $auth): array
     }
     if (isset($res['afterDelete'])) {
         $res['afterDelete']($id, $item, $auth);
+    } else {
+        auditLog($auth, $res['entity'] . '.delete', $res['entity'], $id, auditLabel($item));
     }
     return ['success' => true];
 }
@@ -641,6 +676,9 @@ function resourceDelete(array $res, array $params, array $auth): array
 function crudRoutes(string $name, array $res): array
 {
     $access = $res['access'] ?? 'staff';
+    // Имя объекта для журнала действий: products -> product.create / product.update / product.delete
+    $entities = ['products' => 'product', 'brands' => 'brand', 'categories' => 'category', 'families' => 'family', 'collections' => 'collection', 'users' => 'user'];
+    $res['entity'] ??= $entities[$name] ?? $name;
     $routes = [
         ['GET', "/$name",     fn($auth, $p) => resourceList($res), $access],
         ['GET', "/$name/:id", fn($auth, $p) => resourceGet($res, $p), $access],

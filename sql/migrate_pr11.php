@@ -46,8 +46,7 @@ CREATE TABLE IF NOT EXISTS `admin_logs` (
   PRIMARY KEY (`id`),
   KEY `idx_admin` (`admin_id`),
   KEY `idx_action` (`action`),
-  KEY `idx_created` (`created_at`),
-  CONSTRAINT `admin_logs_ibfk_1` FOREIGN KEY (`admin_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+  KEY `idx_created` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 SQL);
 echo "Таблица admin_logs готова\n";

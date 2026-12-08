@@ -6,6 +6,7 @@ import Pagination from '@/components/Pagination.vue'
 // Журнал действий администратора (ПР11), только чтение
 const store = useLogsStore()
 
+const ENTITIES = { product: 'товар', brand: 'бренд', category: 'категория', family: 'семейство', collection: 'коллекция' }
 const ACTIONS = {
   'user.create': 'Создан пользователь',
   'user.update': 'Изменён пользователь',
@@ -14,7 +15,16 @@ const ACTIONS = {
   'user.unblock': 'Разблокировка',
   'user.delete': 'Удалён пользователь'
 }
-const FIELDS = { login: 'логин', email: 'email', role: 'роль', password: 'пароль' }
+for (const [key, name] of Object.entries(ENTITIES)) {
+  ACTIONS[`${key}.create`] = `Создание: ${name}`
+  ACTIONS[`${key}.update`] = `Изменение: ${name}`
+  ACTIONS[`${key}.delete`] = `Удаление: ${name}`
+}
+const FIELDS = {
+  login: 'логин', email: 'email', role: 'роль', password: 'пароль', title: 'название', name: 'название', price: 'цена',
+  brand_id: 'бренд (id)', type_id: 'категория (id)', family_id: 'семейство (id)', collection_id: 'коллекция (id)',
+  gender: 'пол', description: 'описание', release_date: 'дата выпуска', volumes: 'объёмы'
+}
 
 const search = ref(store.query.search ?? '')
 let timer = null
