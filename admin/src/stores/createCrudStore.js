@@ -12,7 +12,8 @@ const clean = (query) => Object.fromEntries(Object.entries(query).filter(([, v])
 //  - кеширует ответы по параметрам: возврат со страницы редактирования не дёргает API;
 //  - любое изменение (create/update/remove) сбрасывает кеш.
 // Ответ списка: { items, total, page, perPage, pages } (запасной вариант — просто массив).
-export function createCrudStore(id, resource, { perPage = 20, afterChange = () => {} } = {}) {
+//  extend({ items, invalidate }) — необязательные дополнительные действия стора (например, смена роли).
+export function createCrudStore(id, resource, { perPage = 20, afterChange = () => {}, extend = () => ({}) } = {}) {
   return defineStore(id, () => {
     const items = ref([])
     const total = ref(0)
@@ -98,6 +99,9 @@ export function createCrudStore(id, resource, { perPage = 20, afterChange = () =
       invalidate()
     }
 
-    return { items, total, pages, query, loading, error, fetchAll, setQuery, getOne, create, update, remove, invalidate }
+    return {
+      items, total, pages, query, loading, error, fetchAll, setQuery, getOne, create, update, remove, invalidate,
+      ...extend({ items, invalidate })
+    }
   })
 }

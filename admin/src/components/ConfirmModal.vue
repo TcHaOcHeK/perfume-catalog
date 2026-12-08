@@ -1,9 +1,11 @@
 <script setup>
-// Подтверждение удаления (ПР10): <ConfirmModal v-model="show" message="..." @confirm="remove" />
+// Подтверждение опасного действия: <ConfirmModal v-model="show" message="..." @confirm="remove" />
+// По умолчанию — удаление; для других действий задайте confirmLabel (ПР11: «Заблокировать»).
 defineProps({
   modelValue: { type: Boolean, default: false },
   title: { type: String, default: 'Подтверждение' },
-  message: { type: String, default: 'Вы уверены?' }
+  message: { type: String, default: 'Вы уверены?' },
+  confirmLabel: { type: String, default: 'Удалить' }
 })
 const emit = defineEmits(['update:modelValue', 'confirm'])
 
@@ -20,7 +22,7 @@ function confirm() {
       <p class="modal__text">{{ message }}</p>
       <div class="modal__actions">
         <button class="btn btn--ghost" @click="emit('update:modelValue', false)">Отмена</button>
-        <button class="btn btn--danger" @click="confirm">Удалить</button>
+        <button class="btn btn--danger" @click="confirm">{{ confirmLabel }}</button>
       </div>
     </div>
   </div>

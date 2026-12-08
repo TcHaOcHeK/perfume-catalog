@@ -18,6 +18,10 @@ declare(strict_types=1);
  *   beforeSave        — fn(array $data, bool $isCreate): array — подготовка данных перед записью
  *   canUpdate/canDelete — fn(...): ?string — текст причины отказа или null
  *   filesOnDelete     — fn(int $id): string[] — файлы, которые нужно стереть после удаления записи
+ *   readOnly          — true: только GET (список и одна запись), например журнал действий
+ *   afterCreate       — fn(array $item, array $auth): void — после создания (ПР11: запись в журнал)
+ *   afterUpdate       — fn(int $id, array $before, array $after, array $data, array $auth): void
+ *   afterDelete       — fn(int $id, array $item, array $auth): void — $item — запись до удаления
  */
 return (static function (): array {
     $name = ['type' => 'string', 'max' => 100, 'required' => true];
@@ -138,7 +142,7 @@ return (static function (): array {
             'alias'  => 'u',
             'access' => 'admin',
             // password_hash наружу не отдаём; login отдаём как есть (в БД колонка называется login)
-            'select' => 'u.`id`, u.`login`, u.`email`, u.`role`, u.`created_at`',
+            'select' => 'u.`id`, u.`login`, u.`email`, u.`role`, u.`is_blocked`, u.`created_at`',
             'fields' => [
                 'login'    => ['type' => 'string', 'max' => 50, 'required' => true],
                 'email'    => ['type' => 'email', 'max' => 100, 'required' => true],
@@ -150,11 +154,13 @@ return (static function (): array {
                 ],
                 'role'     => ['type' => 'enum', 'values' => USER_ROLES, 'required' => true],
             ],
-            'filters' => ['role' => ['u.`role`', '=']],
+            // blocked=1 — только заблокированные, blocked=0 — только активные
+            'filters' => ['role' => ['u.`role`', '='], 'blocked' => ['u.`is_blocked`', '=']],
             'search'  => ['u.`login`', 'u.`email`'],
             'sort'    => [
                 'id'         => 'u.`id`',
                 'login'      => 'u.`login`',
+                'email'      => 'u.`email`',
                 'role'       => 'u.`role`',
                 'created_at' => 'u.`created_at`',
             ],
@@ -179,6 +185,49 @@ return (static function (): array {
             'canDelete' => function (int $id, array $auth): ?string {
                 return $id === (int) $auth['sub'] ? 'Нельзя удалить собственную учётную запись' : null;
             },
+            // Журнал действий администратора (ПР11). Пароли в журнал не попадают — только факт смены.
+            'afterCreate' => function (array $item, array $auth): void {
+                auditLog($auth, 'user.create', 'user', (int) $item['id'], (string) $item['login'], [
+                    'email' => $item['email'],
+                    'role'  => $item['role'],
+                ]);
+            },
+            'afterUpdate' => function (int $id, array $before, array $after, array $data, array $auth): void {
+                $changes = [];
+                foreach (['login', 'email', 'role'] as $field) {
+                    if (($before[$field] ?? null) !== ($after[$field] ?? null)) {
+                        $changes[$field] = ($before[$field] ?? '') . ' → ' . ($after[$field] ?? '');
+                    }
+                }
+                if (isset($data['password_hash'])) {
+                    $changes['password'] = 'изменён';
+                }
+                if ($changes) {
+                    auditLog($auth, 'user.update', 'user', $id, (string) $after['login'], $changes);
+                }
+            },
+            'afterDelete' => function (int $id, array $item, array $auth): void {
+                auditLog($auth, 'user.delete', 'user', $id, (string) $item['login'], [
+                    'email' => $item['email'],
+                    'role'  => $item['role'],
+                ]);
+            },
+        ],
+
+        // ---------------------------------------------------------------- Журнал действий (ПР11, только admin, только чтение)
+        'logs' => [
+            'table'    => 'admin_logs',
+            'alias'    => 'l',
+            'access'   => 'admin',
+            'readOnly' => true,
+            'fields'   => [],
+            'filters'  => [
+                'action' => ['l.`action`', '='],
+                'admin'  => ['l.`admin_id`', '='],
+            ],
+            'search'   => ['l.`admin_login`', 'l.`target_label`'],
+            // без sort список идёт от новых записей к старым (id DESC)
+            'sort'     => ['id' => 'l.`id`', 'created_at' => 'l.`created_at`', 'action' => 'l.`action`'],
         ],
     ];
 })();

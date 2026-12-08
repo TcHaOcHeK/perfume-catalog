@@ -14,7 +14,7 @@
 | public | всем: `/ping`, `/health`, `/login`, `/logout` |
 | any | любой валидный токен: `/me` |
 | staff | роли `admin`, `editor`: products, brands, categories, families, collections |
-| admin | только `admin`: users |
+| admin | только `admin`: users, logs (ПР11) |
 
 ## Эндпоинты
 
@@ -25,13 +25,16 @@
 | `GET /products`, `GET /products/{id}`, `POST /products`, `PUT /products/{id}`, `DELETE /products/{id}` | товары |
 | то же для `/brands`, `/categories` (таблица `perfume_types`), `/families` (`fragrance_families`), `/collections` | справочники |
 | то же для `/users` | пользователи (только admin) |
+| `PUT /users/{id}/role` | сменить роль: `{"role": "admin" \| "editor" \| "user"}` (только admin) |
+| `PUT /users/{id}/block` | заблокировать / разблокировать: `{"blocked": true \| false}` (только admin) |
+| `GET /logs`, `GET /logs/{id}` | журнал действий администратора, только чтение (только admin) |
 
 Создание возвращает `201` и объект в поле `item`; изменение — `200` и `item`; удаление — `200`.
 
 ### Параметры списков
 `page`, `perPage` (до 100), `search`, `sort` (из белого списка), `order=asc|desc`.
 Фильтры товаров: `brand`, `type`, `family`, `collection`, `gender`, `priceFrom`, `priceTo`.
-Фильтры пользователей: `role`. Фильтр коллекций: `brand`. Фильтр брендов: `country`.
+Фильтры пользователей: `role`, `blocked` (`1` — заблокированные, `0` — активные). Фильтры журнала: `action`, `admin` (id администратора); поиск по логину администратора и подписи объекта. Фильтр коллекций: `brand`. Фильтр брендов: `country`.
 Ответ: `{items, total, page, perPage, pages}`.
 
 ### Поля товара (POST/PUT)
@@ -70,7 +73,18 @@
 ### Поля пользователя (POST/PUT)
 `login` (до 50, уникален), `email` (уникален, обязателен), `password` (8–72 байта; в БД хранится только хэш),
 `role` (`admin | editor | user`). При `PUT` пароль, если его не передать или передать пустым, не меняется.
-Ответы содержат `id`, `login`, `email`, `role`, `created_at`. Хэш пароля не возвращается.
+Ответы содержат `id`, `login`, `email`, `role`, `is_blocked`, `created_at`. Хэш пароля не возвращается.
+
+### Роли, блокировка и журнал (ПР11)
+- Роль и статус блокировки проверяются **по БД при каждом запросе**, а не по токену: смена роли и блокировка действуют сразу.
+  Заблокированный пользователь получает `403` при входе (`/login`) и `401` на любом запросе с уже выданным токеном.
+- Нельзя: снять с себя роль администратора, заблокировать себя, удалить себя (`403`). Поэтому последний администратор не может исчезнуть.
+- `PUT /users/{id}/role` и `PUT /users/{id}/block` возвращают `{success, item}`; повторная установка того же значения ничего не меняет и в журнал не пишется.
+- Журнал — таблица `admin_logs` (создаётся `php sql/migrate_pr11.php` или `sql/pr11_users_roles.sql`). Записываются: создание, изменение
+  (логин/email/роль/факт смены пароля), смена роли, блокировка, разблокировка и удаление пользователя. Значения паролей в журнал не попадают.
+  Поля записи: `id`, `admin_id`, `admin_login`, `action` (`user.create`, `user.update`, `user.role_change`, `user.block`, `user.unblock`, `user.delete`),
+  `target_type`, `target_id`, `target_label`, `details` (JSON, например `{"role": "user → editor"}`), `ip`, `created_at`.
+  Список идёт от новых записей к старым.
 
 ### Поля бренда, категории, семейства, коллекции
 - бренд: `name` (уникален), `description`, `country`, `website`, `logo_path`;

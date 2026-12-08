@@ -12,6 +12,7 @@ import CategoriesList from '@/views/CategoriesList.vue'
 import FamiliesList from '@/views/FamiliesList.vue'
 import CollectionsList from '@/views/CollectionsList.vue'
 import UsersList from '@/views/UsersList.vue'
+import LogsList from '@/views/LogsList.vue'
 
 const page = (title) => ({ title })
 
@@ -35,7 +36,9 @@ const router = createRouter({
         { path: 'brands', name: 'brands', component: BrandsList, meta: page('Brands') },
         { path: 'families', name: 'families', component: FamiliesList, meta: page('Families') },
         { path: 'collections', name: 'collections', component: CollectionsList, meta: page('Collections') },
-        { path: 'users', name: 'users', component: UsersList, meta: page('Users') }
+        // requiresAdmin (ПР11): раздел виден и доступен только роли admin
+        { path: 'users', name: 'users', component: UsersList, meta: { ...page('Users'), requiresAdmin: true } },
+        { path: 'logs', name: 'logs', component: LogsList, meta: { ...page('Activity log'), requiresAdmin: true } }
       ]
     },
 
@@ -53,7 +56,7 @@ export function toLogin(redirect) {
   return { name: 'login', query: redirect && redirect !== '/' ? { redirect } : {} }
 }
 
-// Защита маршрутов: наличие токена + роль admin/editor
+// Защита маршрутов: наличие токена + роль admin/editor (+ admin для requiresAdmin)
 router.beforeEach(async (to) => {
   const auth = useAuthStore()
 
@@ -73,6 +76,11 @@ router.beforeEach(async (to) => {
     if (!auth.isStaff) {
       auth.clearSession()
       return toLogin(to.fullPath)
+    }
+
+    // editor заходит в админку, но разделы только для admin ему закрыты
+    if (to.matched.some((record) => record.meta.requiresAdmin) && !auth.isAdmin) {
+      return { name: 'dashboard' }
     }
   }
 

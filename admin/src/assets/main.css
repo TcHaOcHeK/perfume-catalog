@@ -98,3 +98,16 @@ a.btn { display: inline-block; text-align: center; }
 .gallery__item { display: grid; gap: 6px; justify-items: start; width: 140px; margin: 0; padding: 8px; border: 2px solid transparent; border-radius: var(--radius); background: var(--surface-2); }
 .gallery__item--main { border-color: var(--text); }
 .gallery__img { width: 124px; height: 124px; border-radius: 12px; object-fit: cover; background: var(--surface); }
+
+/* ---------- ПР11: пользователи, роли, журнал действий ---------- */
+.badge--ok { background: #e3f4e8; color: #1e7a3c; }
+.badge--danger { background: #fdecea; color: var(--danger); }
+.badge--role-admin { background: var(--accent); color: #fff; }
+.table__row--blocked td { color: var(--muted); }
+.nowrap { white-space: nowrap; }
+
+.role-list { display: grid; gap: 8px; margin: 12px 0 16px; padding: 0; border: 0; }
+.role-option { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--surface-2); border-radius: 12px; cursor: pointer; }
+.role-option--active { border-color: var(--text); }
+.role-option small { display: block; color: var(--muted); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

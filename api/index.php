@@ -8,7 +8,7 @@ declare(strict_types=1);
  *   public — без токена (/ping, /health, /login, /logout)
  *   any    — любой валидный JWT (/me)
  *   staff  — JWT с ролью admin или editor (CRUD каталога)
- *   admin  — только admin (управление пользователями)
+ *   admin  — только admin (пользователи, роли, блокировка, журнал действий — ПР11)
  *
  * CRUD-ресурсы описаны декларативно в api/resources.php,
  * общие обработчики (список / один / создание / изменение / удаление) — ниже.
@@ -138,6 +138,25 @@ function authenticate(): array
     if (($payload['iss'] ?? '') !== $cfg['issuer']) {
         fail('Токен недействителен', 401);
     }
+
+    // ПР11: роль и блокировку берём из БД, а не из токена. Иначе смена роли или блокировка
+    // подействовала бы только после истечения токена (8 часов).
+    try {
+        $stmt = db()->prepare('SELECT `login`, `role`, `is_blocked` FROM `users` WHERE `id` = ?');
+        $stmt->execute([(int) ($payload['sub'] ?? 0)]);
+        $user = $stmt->fetch();
+    } catch (PDOException $e) {
+        handleDbError($e);
+    }
+    if (!$user) {
+        fail('Пользователь не найден', 401);
+    }
+    if ((int) $user['is_blocked'] === 1) {
+        fail('Учётная запись заблокирована', 401); // 401: фронтенд сбросит сессию и откроет вход
+    }
+
+    $payload['username'] = $user['login'];
+    $payload['role'] = $user['role'] ?? 'user';
     return $payload;
 }
 
@@ -160,6 +179,46 @@ function handleDbError(PDOException $e): never
         fail('Некорректное значение поля', 422);
     }
     fail('Server error', 500);
+}
+
+/**
+ * Журнал действий администратора (ПР11): запись в таблицу admin_logs.
+ * Логин администратора и подпись объекта хранятся копией — запись остаётся понятной,
+ * даже если пользователя потом удалили. Сбой журнала не отменяет само действие.
+ *
+ * @param array $details что именно изменилось, например ['role' => 'user → editor']
+ */
+function auditLog(array $auth, string $action, string $targetType, ?int $targetId, string $targetLabel, array $details = []): void
+{
+    try {
+        db()->prepare(
+            'INSERT INTO `admin_logs` (`admin_id`, `admin_login`, `action`, `target_type`, `target_id`, `target_label`, `details`, `ip`) '
+            . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        )->execute([
+            (int) $auth['sub'],
+            (string) ($auth['username'] ?? ''),
+            $action,
+            $targetType,
+            $targetId,
+            mb_substr($targetLabel, 0, 100),
+            $details ? json_encode($details, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) : null,
+            substr((string) ($_SERVER['REMOTE_ADDR'] ?? ''), 0, 45) ?: null,
+        ]);
+    } catch (Throwable $e) {
+        error_log('[api] audit log: ' . $e->getMessage());
+    }
+}
+
+/** Описание ресурсов из api/resources.php (читается один раз). */
+function resources(): array
+{
+    static $all = null;
+    return $all ??= require __DIR__ . '/resources.php';
+}
+
+function resource(string $name): array
+{
+    return resources()[$name];
 }
 
 // ====================================================================
@@ -462,7 +521,7 @@ function resourceGet(array $res, array $params): array
     return ['success' => true, 'item' => $item];
 }
 
-function resourceCreate(array $res): never
+function resourceCreate(array $res, array $auth): never
 {
     $data = validateFields($res['fields'], jsonBody(), false);
     if (!$data) {
@@ -492,13 +551,18 @@ function resourceCreate(array $res): never
         throw $e;
     }
 
-    respond(['success' => true, 'item' => fetchOne($res, $id)], 201);
+    $item = fetchOne($res, $id);
+    if (isset($res['afterCreate'])) {
+        $res['afterCreate']($item, $auth);
+    }
+    respond(['success' => true, 'item' => $item], 201);
 }
 
 function resourceUpdate(array $res, array $params, array $auth): array
 {
     $id = idParam($params);
-    if (fetchOne($res, $id) === null) {
+    $before = fetchOne($res, $id);
+    if ($before === null) {
         fail('Not found', 404);
     }
 
@@ -522,13 +586,18 @@ function resourceUpdate(array $res, array $params, array $auth): array
     $values[] = $id;
     db()->prepare('UPDATE `' . $res['table'] . "` SET $set WHERE `id` = ?")->execute($values);
 
-    return ['success' => true, 'item' => fetchOne($res, $id)];
+    $item = fetchOne($res, $id);
+    if (isset($res['afterUpdate'])) {
+        $res['afterUpdate']($id, $before, $item, $data, $auth);
+    }
+    return ['success' => true, 'item' => $item];
 }
 
 function resourceDelete(array $res, array $params, array $auth): array
 {
     $id = idParam($params);
-    if (fetchOne($res, $id) === null) {
+    $item = fetchOne($res, $id);
+    if ($item === null) {
         fail('Not found', 404);
     }
     if (isset($res['canDelete'])) {
@@ -562,20 +631,90 @@ function resourceDelete(array $res, array $params, array $auth): array
     foreach ($files as $file) {
         @unlink($file);
     }
+    if (isset($res['afterDelete'])) {
+        $res['afterDelete']($id, $item, $auth);
+    }
     return ['success' => true];
 }
 
-/** Пять маршрутов CRUD для ресурса из api/resources.php. */
+/** Маршруты CRUD для ресурса из api/resources.php (у readOnly-ресурса только GET). */
 function crudRoutes(string $name, array $res): array
 {
     $access = $res['access'] ?? 'staff';
-    return [
-        ['GET',    "/$name",     fn($auth, $p) => resourceList($res), $access],
-        ['GET',    "/$name/:id", fn($auth, $p) => resourceGet($res, $p), $access],
-        ['POST',   "/$name",     fn($auth, $p) => resourceCreate($res), $access],
+    $routes = [
+        ['GET', "/$name",     fn($auth, $p) => resourceList($res), $access],
+        ['GET', "/$name/:id", fn($auth, $p) => resourceGet($res, $p), $access],
+    ];
+    if (!empty($res['readOnly'])) {
+        return $routes;
+    }
+    return array_merge($routes, [
+        ['POST',   "/$name",     fn($auth, $p) => resourceCreate($res, $auth), $access],
         ['PUT',    "/$name/:id", fn($auth, $p) => resourceUpdate($res, $p, $auth), $access],
         ['DELETE', "/$name/:id", fn($auth, $p) => resourceDelete($res, $p, $auth), $access],
-    ];
+    ]);
+}
+
+// ====================================================================
+// Пользователи (ПР11): смена роли и блокировка
+// ====================================================================
+
+/** Пользователь для проверок перед изменением; 404, если не найден. */
+function userRow(int $id): array
+{
+    $stmt = db()->prepare('SELECT `id`, `login`, `role`, `is_blocked` FROM `users` WHERE `id` = ?');
+    $stmt->execute([$id]);
+    $row = $stmt->fetch();
+    if ($row === false) {
+        fail('Not found', 404);
+    }
+    return $row;
+}
+
+/** PUT /users/:id/role  { "role": "admin" | "editor" | "user" } */
+function userRoleChange(array $params, array $auth): array
+{
+    $id = idParam($params);
+    $user = userRow($id);
+    $data = validateFields(
+        ['role' => ['type' => 'enum', 'values' => USER_ROLES, 'required' => true]],
+        jsonBody(),
+        false
+    );
+    $role = $data['role'];
+
+    if ($id === (int) $auth['sub'] && $role !== 'admin') {
+        fail('Нельзя снять с себя роль администратора', 403);
+    }
+    if ($user['role'] !== $role) {
+        db()->prepare('UPDATE `users` SET `role` = ? WHERE `id` = ?')->execute([$role, $id]);
+        auditLog($auth, 'user.role_change', 'user', $id, (string) $user['login'], [
+            'role' => ($user['role'] ?? 'user') . ' → ' . $role,
+        ]);
+    }
+    return ['success' => true, 'item' => fetchOne(resource('users'), $id)];
+}
+
+/** PUT /users/:id/block  { "blocked": true | false } */
+function userBlockChange(array $params, array $auth): array
+{
+    $id = idParam($params);
+    $user = userRow($id);
+    $data = validateFields(
+        ['blocked' => ['type' => 'bool', 'required' => true]],
+        jsonBody(),
+        false
+    );
+    $blocked = (int) $data['blocked'];
+
+    if ($blocked === 1 && $id === (int) $auth['sub']) {
+        fail('Нельзя заблокировать собственную учётную запись', 403);
+    }
+    if ((int) $user['is_blocked'] !== $blocked) {
+        db()->prepare('UPDATE `users` SET `is_blocked` = ? WHERE `id` = ?')->execute([$blocked, $id]);
+        auditLog($auth, $blocked === 1 ? 'user.block' : 'user.unblock', 'user', $id, (string) $user['login']);
+    }
+    return ['success' => true, 'item' => fetchOne(resource('users'), $id)];
 }
 
 // ====================================================================
@@ -823,13 +962,18 @@ $routes = [
             fail('Введите логин и пароль', 422);
         }
 
-        $stmt = db()->prepare('SELECT id, login AS username, password_hash, role FROM users WHERE login = ?');
+        $stmt = db()->prepare('SELECT id, login AS username, password_hash, role, is_blocked FROM users WHERE login = ?');
         $stmt->execute([$login]);
         $user = $stmt->fetch();
 
         $passwordOk = password_verify($password, $user['password_hash'] ?? DUMMY_HASH);
         if (!$user || !$passwordOk) {
             fail('Неверный логин или пароль', 401);
+        }
+        // Пароль верный, но учётная запись заблокирована (ПР11). Проверяем после пароля,
+        // чтобы по ответу нельзя было узнать статус чужой учётной записи.
+        if ((int) $user['is_blocked'] === 1) {
+            fail('Учётная запись заблокирована. Обратитесь к администратору', 403);
         }
 
         $role = $user['role'] ?? 'user'; // в БД role допускает NULL
@@ -857,6 +1001,10 @@ $routes = [
     ['PUT',    '/products/:id/images/:imageId/main',  fn($auth, $p) => productImageMain($p),   'staff'],
     ['DELETE', '/products/:id/images/:imageId',       fn($auth, $p) => productImageDelete($p), 'staff'],
 
+    // Пользователи (ПР11, только admin): смена роли и блокировка. Список/удаление — CRUD из resources.php
+    ['PUT', '/users/:id/role',  fn($auth, $p) => userRoleChange($p, $auth),  'admin'],
+    ['PUT', '/users/:id/block', fn($auth, $p) => userBlockChange($p, $auth), 'admin'],
+
     // JWT хранится на клиенте, поэтому «выход» = удаление токена в браузере
     ['POST', '/logout', fn() => ['success' => true], 'public'],
 
@@ -873,7 +1021,7 @@ $routes = [
     }, 'any'],
 ];
 
-foreach (require __DIR__ . '/resources.php' as $resourceName => $resource) {
+foreach (resources() as $resourceName => $resource) {
     array_push($routes, ...crudRoutes($resourceName, $resource));
 }
 

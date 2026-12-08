@@ -53,7 +53,16 @@ export function createResource(path) {
 export const productsApi = createResource('products')
 export const brandsApi = createResource('brands')
 export const categoriesApi = createResource('categories')
-export const usersApi = createResource('users')
+// Пользователи (ПР11): CRUD + смена роли и блокировка (только admin).
+//   PUT /users/:id/role { role }, PUT /users/:id/block { blocked } -> { success, item }
+export const usersApi = {
+  ...createResource('users'),
+  setRole: (id, role) => api.put(`/users/${id}/role`, { role }).then((r) => r.data),
+  setBlocked: (id, blocked) => api.put(`/users/${id}/block`, { blocked }).then((r) => r.data)
+}
+
+// Журнал действий администратора (только чтение, только admin): GET /logs
+export const logsApi = { list: (params) => api.get('/logs', { params }).then((r) => r.data) }
 export const familiesApi = createResource('families')
 export const collectionsApi = createResource('collections')
 

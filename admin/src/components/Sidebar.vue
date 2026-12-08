@@ -1,15 +1,22 @@
 <script setup>
+import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
 
-const items = [
+const auth = useAuthStore()
+
+// adminOnly (ПР11): ссылки на управление пользователями видит только admin
+const all = [
   { to: '/', label: 'Dashboard' },
   { to: '/products', label: 'Products' },
   { to: '/categories', label: 'Categories' },
-  { to: '/users', label: 'Users' },
+  { to: '/users', label: 'Users', adminOnly: true },
+  { to: '/logs', label: 'Activity log', adminOnly: true },
   { to: '/brands', label: 'Brands' },
   { to: '/families', label: 'Families' },
   { to: '/collections', label: 'Collections' }
 ]
+const items = computed(() => all.filter((item) => !item.adminOnly || auth.isAdmin))
 </script>
 
 <template>
