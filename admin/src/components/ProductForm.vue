@@ -14,7 +14,7 @@ const refs = useReferencesStore()
 
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024 // как на сервере
 const MAX_IMAGES = 10 // как на сервере
-const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/svg+xml']
 const GENDERS = [
   { value: 'unisex', label: 'Унисекс' },
   { value: 'male', label: 'Мужской' },
@@ -76,7 +76,7 @@ function onFiles(event) {
       problems.push(`Можно добавить не более ${MAX_IMAGES} фото`)
       break
     }
-    if (!IMAGE_TYPES.includes(file.type)) problems.push(`«${file.name}»: допустимы JPG, PNG или WebP`)
+    if (!IMAGE_TYPES.includes(file.type)) problems.push(`«${file.name}»: допустимы JPG, PNG, WebP или SVG`)
     else if (file.size > MAX_IMAGE_BYTES) problems.push(`«${file.name}»: файл больше 2 МБ`)
     else added.value.push({ key: nextKey++, file, preview: URL.createObjectURL(file) })
   }
@@ -320,7 +320,7 @@ async function submit() {
       </label>
 
       <div class="field field--wide">
-        <span>Фото (JPG, PNG или WebP, до 2 МБ, не более {{ MAX_IMAGES }})</span>
+        <span>Фото (JPG, PNG, WebP или SVG, до 2 МБ, не более {{ MAX_IMAGES }})</span>
         <div class="gallery">
           <figure v-for="item in gallery" :key="item.key" class="gallery__item" :class="{ 'gallery__item--main': item.key === effectiveMain }">
             <img class="gallery__img" :src="item.src" alt="Фото товара" />
@@ -330,7 +330,7 @@ async function submit() {
           </figure>
           <p v-if="!gallery.length" class="muted">Фото нет — на сайте будет заглушка</p>
         </div>
-        <input type="file" multiple accept="image/jpeg,image/png,image/webp" :disabled="gallery.length >= MAX_IMAGES" @change="onFiles" />
+        <input type="file" multiple accept="image/jpeg,image/png,image/webp,image/svg+xml,.svg" :disabled="gallery.length >= MAX_IMAGES" @change="onFiles" />
         <small v-if="errors.image" class="field__error">{{ errors.image }}</small>
       </div>
     </div>

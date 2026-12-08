@@ -27,6 +27,8 @@ const USER_ROLES = ['admin', 'editor', 'user'];
 // Загрузка фото товара (ПР10). Лимит 2 МБ совпадает с upload_max_filesize по умолчанию в php.ini
 const UPLOAD_MAX_BYTES = 2 * 1024 * 1024;
 const UPLOAD_TYPES = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
+// SVG — текст, поэтому libmagic определяет его по-разному; настоящий тип проверяет sanitizeSvg()
+const SVG_MIMES = ['image/svg+xml', 'text/xml', 'application/xml', 'text/plain'];
 const MAX_IMAGES_PER_PRODUCT = 10;
 const IMAGES_DIR = __DIR__ . '/../assets/img';
 // image_path хранится в том же формате, что и у существующих товаров (так его ждёт публичный сайт)
@@ -759,11 +761,63 @@ function userBlockChange(array $params, array $auth): array
 // Фото товара (ПР10): у товара может быть несколько фото, одно из них главное
 // ====================================================================
 
+/**
+ * Очистка SVG от активного содержимого (XSS): скрипты, обработчики on*, внешние ссылки, foreignObject.
+ * Возвращает безопасную разметку или null, если это не корректный SVG.
+ */
+function sanitizeSvg(string $raw): ?string
+{
+    if ($raw === '' || stripos($raw, '<svg') === false || preg_match('/<!(DOCTYPE|ENTITY)/i', $raw)) {
+        return null; // DOCTYPE/ENTITY не допускаем: XXE и «billion laughs»
+    }
+
+    $previous = libxml_use_internal_errors(true);
+    $doc = new DOMDocument();
+    $loaded = $doc->loadXML($raw, LIBXML_NONET | LIBXML_NOBLANKS);
+    libxml_clear_errors();
+    libxml_use_internal_errors($previous);
+
+    $root = $doc->documentElement;
+    if (!$loaded || $root === null || strtolower($root->localName) !== 'svg'
+        || $root->namespaceURI !== 'http://www.w3.org/2000/svg') {
+        return null;
+    }
+
+    // Опасные CSS-конструкции: скрипты, @import и любые url(...) кроме #якорей и встроенных растров
+    $badCss = '/javascript:|expression\s*\(|@import|url\(\s*+[\'"]?+\s*+(?!#|data:image\/(?:png|jpe?g|gif|webp))/i';
+    $badTags = ['script', 'foreignobject', 'iframe', 'object', 'embed', 'set', 'animate', 'handler', 'listener'];
+
+    $elements = [];
+    foreach ($doc->getElementsByTagName('*') as $element) {
+        $elements[] = $element; // копия: список DOM «живой», а мы удаляем узлы
+    }
+    foreach ($elements as $element) {
+        $tag = strtolower($element->localName);
+        if (in_array($tag, $badTags, true) || ($tag === 'style' && preg_match($badCss, $element->textContent))) {
+            $element->parentNode?->removeChild($element);
+            continue;
+        }
+        foreach (iterator_to_array($element->attributes) as $attr) {
+            $name = strtolower($attr->localName);
+            $value = trim($attr->value);
+            $remove = str_starts_with($name, 'on')
+                || ($name === 'href' && !preg_match('/^(#|data:image\/(?:png|jpe?g|gif|webp);base64,)/i', $value))
+                || ($name === 'style' && preg_match($badCss, $value))
+                || preg_match('/^\s*javascript:/i', $value);
+            if ($remove) {
+                $element->removeAttributeNode($attr);
+            }
+        }
+    }
+
+    return $doc->saveXML($root) ?: null;
+}
+
 /** Файл, загруженный через админку (product-<id>-<hex>.<ext>). Демо-картинки сайта не трогаем. */
 function uploadedImageFile(string $path): ?string
 {
     $name = basename($path);
-    if (preg_match('/^product-\d+-[a-f0-9]{16}\.(jpg|png|webp)$/', $name) !== 1) {
+    if (preg_match('/^product-\d+-[a-f0-9]{16}\.(jpg|png|webp|svg)$/', $name) !== 1) {
         return null;
     }
     $file = IMAGES_DIR . '/' . $name;
@@ -893,16 +947,32 @@ function productImageUpload(array $params): array
 
     // Тип определяем по содержимому, а не по имени/заявленному MIME клиента
     $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
-    if (!isset(UPLOAD_TYPES[$mime]) || @getimagesize($file['tmp_name']) === false) {
-        fail('Допустимы изображения JPG, PNG или WebP', 422);
+    $svg = null; // очищенное содержимое, если загружен SVG
+    if (isset(UPLOAD_TYPES[$mime])) {
+        if (@getimagesize($file['tmp_name']) === false) {
+            fail('Допустимы изображения JPG, PNG, WebP или SVG', 422);
+        }
+        $ext = UPLOAD_TYPES[$mime];
+    } elseif (in_array($mime, SVG_MIMES, true)) {
+        $svg = sanitizeSvg((string) file_get_contents($file['tmp_name']));
+        if ($svg === null) {
+            fail('Некорректный SVG-файл', 422);
+        }
+        $ext = 'svg';
+    } else {
+        fail('Допустимы изображения JPG, PNG, WebP или SVG', 422);
     }
 
     if (!is_dir(IMAGES_DIR) && !mkdir(IMAGES_DIR, 0775, true) && !is_dir(IMAGES_DIR)) {
         fail('Папка для изображений недоступна', 500);
     }
     // Имя генерируем сами: исходное имя файла пользователя на диск не попадает
-    $name = sprintf('product-%d-%s.%s', $id, bin2hex(random_bytes(8)), UPLOAD_TYPES[$mime]);
-    if (!move_uploaded_file($file['tmp_name'], IMAGES_DIR . '/' . $name)) {
+    $name = sprintf('product-%d-%s.%s', $id, bin2hex(random_bytes(8)), $ext);
+    // SVG сохраняем только очищенным (без скриптов), а не исходный файл пользователя
+    $saved = $svg !== null
+        ? file_put_contents(IMAGES_DIR . '/' . $name, $svg) !== false
+        : move_uploaded_file($file['tmp_name'], IMAGES_DIR . '/' . $name);
+    if (!$saved) {
         fail('Не удалось сохранить файл', 500);
     }
 

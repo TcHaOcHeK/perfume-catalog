@@ -1,0 +1,7 @@
+# Загруженные SVG при прямом открытии не могут выполнять скрипты (в <img> они и так не выполняются).
+<IfModule mod_headers.c>
+    <FilesMatch "\.svg$">
+        Header set Content-Security-Policy "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox"
+        Header set X-Content-Type-Options "nosniff"
+    </FilesMatch>
+</IfModule>
